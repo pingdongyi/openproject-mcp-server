@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "openproject-fastmcp": {
+      "command": "d:\\Example\\Project\\mcp-openproject\\openproject-mcp-server\\.venv\\Scripts\\python.exe",
+      "args": ["d:\\Example\\Project\\mcp-openproject\\openproject-mcp-server\\openproject-mcp-fastmcp.py"],
+      "env": {
+        "PYTHONPATH": "d:\\Example\\Project\\mcp-openproject\\openproject-mcp-server"
+      }
+    }
+  }
+}
