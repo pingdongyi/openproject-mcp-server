@@ -1,11 +1,13 @@
 """Work package management tools - Priority CRITICAL tools for 12 users."""
 
+import asyncio
 import json
+import re
 from typing import Annotated, Optional
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-from src.client import OpenProjectAPIError
+from src.client import OpenProjectAPIError, OpenProjectClient
 from src.server import mcp, get_client
 from src.utils.formatting import (
     format_work_package_list,
@@ -803,6 +805,62 @@ async def unassign_work_package(work_package_id: int) -> str:
         return format_error(f"Failed to unassign work package: {str(e)}")
 
 
+async def _activity_authors(
+    client: OpenProjectClient, activities: list[dict]
+) -> list[str]:
+    """Resolve HAL user links once per ID, scoped to the current request."""
+    authors = []
+    names = {}
+    for activity in activities:
+        link = (activity.get("_links") or {}).get("user") or {}
+        user = (activity.get("_embedded") or {}).get("user") or {}
+        name = (link.get("title") or "").strip() or (user.get("name") or "").strip()
+        # Only extract an ID. Never follow an arbitrary URL supplied in a link.
+        path = re.split(r"[?#]", link.get("href") or "", maxsplit=1)[0].rstrip("/")
+        match = re.search(r"/users/([0-9]{1,19})$", path)
+        uid = int(match[1]) if match else user.get("id")
+        if type(uid) is not int or uid <= 0:
+            uid = None
+        if path.endswith("/users/system"):
+            name = name or "System"
+            uid = None
+        if uid and name:
+            names[uid] = name
+        authors.append((uid, name))
+
+    async def lookup(uid: int) -> None:
+        try:
+            user = await client.get_user(uid)
+            name = (user.get("name") or "").strip()
+            if name:
+                names[uid] = name
+        except Exception:
+            # Deleted or inaccessible authors must not hide the activity or fail a posted comment.
+            pass
+
+    missing = list(dict.fromkeys(uid for uid, _ in authors if uid and uid not in names))
+
+    async def resolve_missing() -> None:
+        for start in range(0, len(missing), 5):
+            await asyncio.gather(*(lookup(uid) for uid in missing[start : start + 5]))
+
+    if missing:
+        try:
+            await asyncio.wait_for(resolve_missing(), timeout=5)
+        except asyncio.TimeoutError:
+            # Keep completed lookups and use IDs for the remaining authors.
+            pass
+
+    labels = []
+    for uid, name in authors:
+        name = name or names.get(uid)
+        if uid:
+            labels.append(f"{name} (ID: {uid})" if name else f"User #{uid}")
+        else:
+            labels.append(name or "Unknown")
+    return labels
+
+
 @mcp.tool
 async def add_work_package_comment(
     work_package_id: int,
@@ -849,11 +907,11 @@ async def add_work_package_comment(
         text += f"**Internal**: {'Yes' if internal else 'No'}\n"
         text += f"**Comment**: {comment_raw[:200]}{'...' if len(comment_raw) > 200 else ''}\n"
 
-        # Show author info if available
-        links = result.get("_links", {})
-        user_link = links.get("user", {})
-        if user_link:
-            text += f"**Posted by**: {user_link.get('title', 'Unknown')}\n"
+        if (result.get("_links") or {}).get("user") or (
+            result.get("_embedded") or {}
+        ).get("user"):
+            (author,) = await _activity_authors(client, [result])
+            text += f"**Posted by**: {author}\n"
 
         if result.get("createdAt"):
             text += f"**Created**: {result['createdAt']}\n"
@@ -909,15 +967,11 @@ async def list_work_package_activities(work_package_id: int) -> str:
 
         text = format_success(f"Work Package #{work_package_id} Activities ({len(activities)}):\n\n")
 
-        for activity in activities:
+        authors = await _activity_authors(client, activities)
+        for activity, user_name in zip(activities, authors):
             activity_id = activity.get("id", "N/A")
             activity_type = activity.get("_type", "Activity")
             created_at = activity.get("createdAt", "Unknown")
-
-            # Get user from _links
-            links = activity.get("_links", {})
-            user_link = links.get("user", {})
-            user_name = user_link.get("title", "Unknown")
 
             text += f"**Activity #{activity_id}** - {activity_type}\n"
             text += f"  By: {user_name}\n"

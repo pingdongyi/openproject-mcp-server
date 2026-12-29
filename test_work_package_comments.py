@@ -31,6 +31,59 @@ class WorkPackageCommentTests(unittest.IsolatedAsyncioTestCase):
         )
         self.client = await stack.enter_async_context(Client(mcp))
 
+    async def test_activity_authors_reuse_names_and_resolve_distinct_links(self):
+        activities = [
+            {"_links": {"user": {"href": "/openproject/api/v3/users/6"}}},
+            {"_links": {"user": {"href": "https://example.test/api/v3/users/6/?x=1"}}},
+            {"_links": {"user": {"href": "/api/v3/users/7", "title": " "}}},
+            {"_embedded": {"user": {"id": 7, "name": "Bob"}}},
+            {"_links": {"user": {"title": "Carol"}}},
+            {"_links": {"user": {"href": "/api/v3/users/system"}}},
+        ]
+        self.request.side_effect = [
+            {"_embedded": {"elements": activities}},
+            {"id": 6, "name": "Alice"},
+        ]
+        result = await self.client.call_tool(
+            "list_work_package_activities", {"work_package_id": 42}
+        )
+        text = result.content[0].text
+        self.assertEqual(text.count("By: Alice (ID: 6)"), 2)
+        self.assertEqual(text.count("By: Bob (ID: 7)"), 2)
+        self.assertIn("By: Carol", text)
+        self.assertIn("By: System", text)
+        self.assertEqual(self.request.await_args_list, [
+            call("GET", "/work_packages/42/activities"), call("GET", "/users/6")
+        ])
+
+    async def test_inaccessible_user_preserves_activity_and_id(self):
+        self.request.side_effect = [
+            {"_embedded": {"elements": [
+                {"_links": {"user": {"href": "/api/v3/users/9"}}, "comment": {"raw": "Hello"}},
+                {"_links": {"user": None}},
+            ]}},
+            OpenProjectAPIError(403, "denied", "API Error 403"),
+        ]
+        result = await self.client.call_tool(
+            "list_work_package_activities", {"work_package_id": 42}
+        )
+        text = result.content[0].text
+        self.assertIn("By: User #9", text)
+        self.assertIn("Comment: Hello", text)
+        self.assertIn("By: Unknown", text)
+
+    async def test_comment_receipt_survives_lookup_failure(self):
+        self.request.side_effect = [
+            {"id": 8, "_links": {"user": {"href": "/api/v3/users/9"}}},
+            TimeoutError(),
+        ]
+        result = await self.client.call_tool(
+            "add_work_package_comment", {"work_package_id": 42, "comment": "Hello"}
+        )
+        self.assertIn("successfully", result.content[0].text)
+        self.assertIn("**Posted by**: User #9", result.content[0].text)
+        self.assertEqual(self.request.await_count, 2)
+
     async def test_edits_the_existing_activity_without_changing_visibility(self):
         comment = "## Example project\n\nUpdated rollout details."
         self.request.side_effect = [
