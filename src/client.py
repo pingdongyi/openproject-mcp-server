@@ -327,6 +327,10 @@ class OpenProjectClient:
         if "type" in data:
             form_payload["_links"]["type"] = {"href": f"/api/v3/types/{data['type']}"}
 
+        status_id = data.get("status_id")
+        if status_id is not None:
+            form_payload["_links"]["status"] = {"href": f"/api/v3/statuses/{status_id}"}
+
         # Set subject if provided
         if "subject" in data:
             form_payload["subject"] = data["subject"]
@@ -337,6 +341,10 @@ class OpenProjectClient:
         # Use form payload and add additional fields
         payload = form.get("payload", form_payload)
         payload["lockVersion"] = form.get("lockVersion", 0)
+
+        # The form may return the project default even when a status was requested.
+        if status_id is not None:
+            payload.setdefault("_links", {})["status"] = form_payload["_links"]["status"]
 
         # Add optional fields
         if "description" in data:

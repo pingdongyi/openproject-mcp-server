@@ -441,6 +441,7 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
             "type_id": 1,
             "description": "Users cannot login with valid credentials",
             "priority_id": 3,
+            "status_id": 2,
             "assignee_id": 7,
             "due_date": "2025-01-15"
         }
@@ -458,6 +459,8 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
         # Add optional fields
         if input.description:
             data["description"] = input.description
+        if input.status_id is not None:
+            data["status_id"] = input.status_id
         if input.priority_id:
             data["priority_id"] = input.priority_id
         if input.assignee_id:
@@ -485,8 +488,11 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
         embedded = result.get("_embedded", {})
         if "type" in embedded:
             text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
-        if "status" in embedded:
-            text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
+        status = (embedded.get("status") or {}).get("name") or (
+            result.get("_links", {}).get("status") or {}
+        ).get("title")
+        if status:
+            text += f"**Status**: {status}\n"
         if "priority" in embedded:
             text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
         if "assignee" in embedded:
